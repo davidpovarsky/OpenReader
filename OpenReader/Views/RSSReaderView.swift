@@ -638,21 +638,32 @@ struct RSSReaderView: View {
     }
 
     var body: some View {
+        DuoAdaptiveShell(
+            background: { theme.backgroundColor },
+            content: { duo in
         GeometryReader { geo in
             let isPhoneWidth = geo.size.width < 520
-            let isTwoPane = geo.size.width >= 780
+            let isCompactHeight = geo.size.height < 520
+            let isTwoPane = geo.size.width >= 740 && !isCompactHeight
             let canDockAISidebar = geo.size.width >= 1020
             let activeArticle = selectedArticle ?? (isTwoPane ? filteredArticles.first : nil)
             let showDockedAISidebar = canDockAISidebar && isAIQAPresented && activeArticle != nil
             let aiSidebarWidth = min(max(geo.size.width * 0.34, 340), 420)
 
             ZStack(alignment: .leading) {
-                theme.backgroundColor.ignoresSafeArea()
-
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         #if !os(macOS)
-                        topBar(isTwoPane: isTwoPane, canDockAISidebar: canDockAISidebar, isPhoneWidth: isPhoneWidth)
+                        topBar(
+                            isTwoPane: isTwoPane,
+                            canDockAISidebar: canDockAISidebar,
+                            isPhoneWidth: isPhoneWidth,
+                            isCompactHeight: isCompactHeight,
+                            isDuoRailActive: duo.isActive,
+                            isTopBarBesideStatus: duo.isTopBarBesideStatus,
+                            topBarTopPadding: duo.topBarTopPadding(barHeight: 34, fallback: 10),
+                            topBarTrailingClearance: duo.topBarTrailingClearance
+                        )
 
                         Divider()
                             .overlay(theme.inkColor.opacity(0.08))
@@ -661,7 +672,11 @@ struct RSSReaderView: View {
                         if isTwoPane {
                             HStack(spacing: 0) {
                                 articleListPane(isTwoPane: true)
-                                    .frame(width: min(showDockedAISidebar ? 290 : 350, max(265, geo.size.width * 0.28)))
+                                    .frame(
+                                        width: duo.isActive
+                                            ? 272
+                                            : min(showDockedAISidebar ? 290 : 350, max(265, geo.size.width * 0.28))
+                                    )
 
                                 Divider()
                                     .overlay(theme.inkColor.opacity(0.08))
@@ -733,6 +748,7 @@ struct RSSReaderView: View {
                         }
                     )
                     .frame(width: min(320, geo.size.width * 0.82))
+                    .padding(.top, duo.isTopBarBesideStatus ? 16 : 0)
                     .transition(.move(edge: .leading))
                 }
             }
@@ -782,7 +798,7 @@ struct RSSReaderView: View {
                 #if os(macOS)
                 .padding(.top, 12)
                 #else
-                .padding(.top, 64)
+                .padding(.top, duo.isTopBarBesideStatus ? 76 : 64)
                 #endif
             }
             .onChange(of: isTwoPane) { _, wide in
@@ -816,6 +832,11 @@ struct RSSReaderView: View {
                 }
             }
         }
+            },
+            rightRail: { _ in
+                duoRSSRightRail
+            }
+        )
         .readerHiddenNavigationBar()
         .ignoresSafeArea(.keyboard)
         .preferredColorScheme(theme.preferredColorScheme)
@@ -950,10 +971,19 @@ struct RSSReaderView: View {
 
     // MARK: - Top Bar
 
-    private func topBar(isTwoPane: Bool, canDockAISidebar: Bool, isPhoneWidth: Bool) -> some View {
+    private func topBar(
+        isTwoPane: Bool,
+        canDockAISidebar: Bool,
+        isPhoneWidth: Bool,
+        isCompactHeight: Bool = false,
+        isDuoRailActive: Bool = false,
+        isTopBarBesideStatus: Bool = false,
+        topBarTopPadding: CGFloat = 10,
+        topBarTrailingClearance: CGFloat = 0
+    ) -> some View {
         let isRefreshing = library.rssStore.isRefreshing(feedID)
         let activeArticle = selectedArticle ?? (isTwoPane ? filteredArticles.first : nil)
-        let btnSize: CGFloat = isPhoneWidth ? 34 : 36
+        let btnSize: CGFloat = (isPhoneWidth || isCompactHeight || isTopBarBesideStatus) ? 34 : 36
 
         return HStack(spacing: isPhoneWidth ? 8 : 10) {
             GlassEffectContainer(spacing: 6) {
@@ -1021,6 +1051,7 @@ struct RSSReaderView: View {
 
             Spacer(minLength: 6)
 
+            if !isDuoRailActive {
             GlassEffectContainer(spacing: 6) {
                 HStack(spacing: 6) {
                     if isPhoneWidth {
@@ -1113,7 +1144,7 @@ struct RSSReaderView: View {
                                 }
                             }
                             .foregroundStyle(theme.inkColor)
-                            .frame(width: 36, height: 36)
+                            .frame(width: btnSize, height: btnSize)
                             .liquidGlassCircle(interactive: true)
                         }
                         .buttonStyle(.plain)
@@ -1128,7 +1159,7 @@ struct RSSReaderView: View {
                                 Image(systemName: "checkmark.circle")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(theme.inkColor)
-                                    .frame(width: 36, height: 36)
+                                    .frame(width: btnSize, height: btnSize)
                                     .liquidGlassCircle(interactive: true)
                             }
                             .buttonStyle(.plain)
@@ -1149,7 +1180,7 @@ struct RSSReaderView: View {
                                 Image(systemName: "sparkles")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(isAISidebarActive ? theme.pageColor : theme.accentColor)
-                                    .frame(width: 36, height: 36)
+                                    .frame(width: btnSize, height: btnSize)
                                     .liquidGlassCircle(
                                         tint: isAISidebarActive ? theme.accentColor : nil,
                                         interactive: true
@@ -1165,7 +1196,7 @@ struct RSSReaderView: View {
                             Image(systemName: "gearshape")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(theme.inkColor)
-                                .frame(width: 36, height: 36)
+                                .frame(width: btnSize, height: btnSize)
                                 .liquidGlassCircle(interactive: true)
                         }
                         .buttonStyle(.plain)
@@ -1173,10 +1204,79 @@ struct RSSReaderView: View {
                     }
                 }
             }
+            }
         }
-        .padding(.horizontal, isPhoneWidth ? 12 : 16)
-        .padding(.vertical, isPhoneWidth ? 8 : 10)
+        .padding(.leading, isPhoneWidth ? 12 : 16)
+        .padding(.trailing, isTopBarBesideStatus ? topBarTrailingClearance : (isPhoneWidth ? 12 : 16))
+        .padding(.top, isTopBarBesideStatus ? topBarTopPadding : ((isPhoneWidth || isCompactHeight) ? 6 : 10))
+        .padding(.bottom, (isPhoneWidth || isCompactHeight) ? 6 : 10)
         .background(theme.pageColor.opacity(0.86))
+    }
+
+    private var duoRSSRightRail: some View {
+        let isRefreshing = library.rssStore.isRefreshing(feedID)
+        let activeArticle = selectedArticle ?? filteredArticles.first
+        let isAISidebarActive = isRightSidebarEligible && isAIQAPresented
+
+        return DuoRightActionRail(tint: theme.pageColor.opacity(0.24)) {
+            if activeArticle != nil {
+                DuoRailButton(
+                    systemName: "sparkles",
+                    label: "AI 解读当前文章",
+                    foreground: isAISidebarActive ? .white : theme.accentColor,
+                    filledAccent: isAISidebarActive ? theme.accentColor : nil
+                ) {
+                    if isRightSidebarEligible {
+                        withAnimation(.snappy(duration: 0.24)) {
+                            isAIQAPresented.toggle()
+                        }
+                    } else {
+                        isAIQAPresented = true
+                    }
+                }
+            }
+
+            Button {
+                refreshNow(silentIfEmpty: false)
+            } label: {
+                Group {
+                    if isRefreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14.5, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(theme.inkColor)
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isRefreshing)
+            .accessibilityLabel("刷新订阅")
+
+            if unreadCount > 0 {
+                DuoRailButton(
+                    systemName: "checkmark.circle",
+                    label: "全部标为已读",
+                    foreground: theme.inkColor
+                ) {
+                    library.rssStore.markAllRead(in: feedID)
+                    showToast(L10n.tr("已全部标为已读"))
+                }
+            }
+
+            DuoRailDivider(color: theme.inkColor)
+
+            DuoRailButton(
+                systemName: "gearshape",
+                label: "阅读设置",
+                foreground: theme.inkColor
+            ) {
+                isSettingsPresented = true
+            }
+        }
     }
 
     // MARK: - Article List Pane

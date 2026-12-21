@@ -41,6 +41,10 @@ struct ZoteroLibraryWorkspaceView: View {
     let onCopyFeedURL: (RSSFeed) -> Void
     let onDeleteFeed: (RSSFeed) -> Void
     var onWebSearch: ((String) -> Void)? = nil
+    var isDuoRailActive: Bool = false
+    var isTopBarBesideStatus: Bool = false
+    var topBarTopPadding: CGFloat = 10
+    var topBarTrailingClearance: CGFloat = 0
 
     @Environment(LibraryStore.self) private var library
     @FocusState private var isSearchFocused: Bool
@@ -309,12 +313,20 @@ struct ZoteroLibraryWorkspaceView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height
+            let isCompactHeight = geo.size.height < 520
             let isWide = geo.size.width >= 900
             let showCreatorColumn = geo.size.width >= 600
             let showYearColumn = geo.size.width >= 520
+            let landscapeHPad: CGFloat = isCompactHeight ? 20 : 24
+            let landscapeBottomPad: CGFloat = isCompactHeight ? 16 : 20
 
             VStack(spacing: 10) {
-                compactTopToolbar(width: geo.size.width)
+                compactTopToolbar(
+                    width: geo.size.width,
+                    isLandscape: isLandscape,
+                    isCompactHeight: isCompactHeight
+                )
 
                 if isWide {
                     HStack(spacing: 12) {
@@ -327,13 +339,14 @@ struct ZoteroLibraryWorkspaceView: View {
                             showTopFilterStrip: false
                         )
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, isLandscape ? landscapeHPad : 14)
+                    .padding(.bottom, isLandscape ? landscapeBottomPad : 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     let isPhoneTable = geo.size.width < 560
                     VStack(spacing: isPhoneTable ? 8 : 10) {
                         compactFilterStrip
+                            .padding(.horizontal, isLandscape ? max(0, landscapeHPad - 14) : 0)
 
                         tableWorkspace(
                             showCreatorColumn: showCreatorColumn,
@@ -341,8 +354,8 @@ struct ZoteroLibraryWorkspaceView: View {
                             showTopFilterStrip: false,
                             isPhoneTable: isPhoneTable
                         )
-                        .padding(.horizontal, isPhoneTable ? 10 : 14)
-                        .padding(.bottom, 12)
+                        .padding(.horizontal, isLandscape ? landscapeHPad : (isPhoneTable ? 10 : 14))
+                        .padding(.bottom, isLandscape ? landscapeBottomPad : 12)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -350,7 +363,6 @@ struct ZoteroLibraryWorkspaceView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .background {
                 ambientCanvas
-                    .frame(width: geo.size.width, height: geo.size.height)
             }
         }
     }
@@ -380,9 +392,15 @@ struct ZoteroLibraryWorkspaceView: View {
 
     // MARK: - Compact Single-Row Liquid Glass Zotero Toolbar (No Hero Banner!)
 
-    private func compactTopToolbar(width: CGFloat) -> some View {
-        let isPhoneWidth = width < 600
-        let isCompactWidth = width < 860
+    private func compactTopToolbar(
+        width: CGFloat,
+        isLandscape: Bool = false,
+        isCompactHeight: Bool = false
+    ) -> some View {
+        let isPhoneWidth = width < 600 && !isDuoRailActive && !isTopBarBesideStatus
+        let isCompactWidth = width < 860 || isTopBarBesideStatus
+        let isIconOnlyPills = width < 740 || isTopBarBesideStatus
+        let landscapeHPad: CGFloat = isCompactHeight ? 20 : 24
 
         return GlassEffectContainer(spacing: 7) {
             if isPhoneWidth {
@@ -479,26 +497,41 @@ struct ZoteroLibraryWorkspaceView: View {
                     .accessibilityHidden(true)
 
                     toolbarSearchCapsule
-                        .frame(minWidth: 160, maxWidth: 420)
+                        .frame(minWidth: isTopBarBesideStatus ? 100 : 160, maxWidth: isDuoRailActive ? .infinity : 420)
                         .layoutPriority(0)
 
+                    if !isDuoRailActive {
                     Spacer(minLength: 4)
 
                     // Liquid Glass Compact Action Group
                     HStack(spacing: isCompactWidth ? 6 : 7) {
-                        compactToolbarPill(
-                            icon: "dot.radiowaves.up.forward",
-                            label: "RSS",
-                            accessibility: "添加 RSS 订阅",
-                            action: onOpenAddRSS
-                        )
+                        if isIconOnlyPills {
+                            compactToolbarIcon(
+                                systemImage: "dot.radiowaves.up.forward",
+                                accessibility: "添加 RSS 订阅",
+                                action: onOpenAddRSS
+                            )
 
-                        compactToolbarPill(
-                            icon: "square.and.pencil",
-                            label: "笔记",
-                            accessibility: "新建手写笔记",
-                            action: onOpenCreateNotebook
-                        )
+                            compactToolbarIcon(
+                                systemImage: "square.and.pencil",
+                                accessibility: "新建手写笔记",
+                                action: onOpenCreateNotebook
+                            )
+                        } else {
+                            compactToolbarPill(
+                                icon: "dot.radiowaves.up.forward",
+                                label: "RSS",
+                                accessibility: "添加 RSS 订阅",
+                                action: onOpenAddRSS
+                            )
+
+                            compactToolbarPill(
+                                icon: "square.and.pencil",
+                                label: "笔记",
+                                accessibility: "新建手写笔记",
+                                action: onOpenCreateNotebook
+                            )
+                        }
 
                         Button(action: onOpenImportFile) {
                             HStack(spacing: 4) {
@@ -538,11 +571,17 @@ struct ZoteroLibraryWorkspaceView: View {
                         )
                     }
                     .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
             }
         }
-        .padding(.horizontal, isPhoneWidth ? 12 : 14)
-        .padding(.top, isPhoneWidth ? 8 : 10)
+        .padding(.leading, isLandscape ? landscapeHPad : (isPhoneWidth ? 12 : 14))
+        .padding(.trailing, isTopBarBesideStatus
+            ? topBarTrailingClearance
+            : (isDuoRailActive && !isLandscape ? 82 : (isLandscape ? landscapeHPad : (isPhoneWidth ? 12 : 14))))
+        .padding(.top, isTopBarBesideStatus
+            ? topBarTopPadding
+            : (isLandscape ? (isCompactHeight ? 14 : 18) : (isPhoneWidth ? 8 : 10)))
     }
 
     private var toolbarSearchCapsule: some View {

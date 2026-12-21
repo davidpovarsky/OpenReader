@@ -17,6 +17,7 @@ struct ReaderView: View {
 
     @AppStorage(ReaderSettingsKeys.theme) private var themeRawValue: String = ReaderTheme.paper.rawValue
     @AppStorage(ReaderSettingsKeys.typographyPreset) private var typographyPresetRawValue: String = ReaderTypographyPreset.normal.rawValue
+    @AppStorage(ReaderSettingsKeys.textLandscapeLayout) private var textLandscapeLayoutRawValue: String = TextLandscapeLayoutMode.splitSinglePage.rawValue
     @AppStorage("reader.annotationColor") private var preferredAnnotationColorRawValue: String = AnnotationColor.amber.rawValue
     @AppStorage("reader.annotationStyle") private var preferredAnnotationStyleRawValue: String = AnnotationStyle.highlight.rawValue
 
@@ -48,6 +49,7 @@ struct ReaderView: View {
     @State private var hasRestoredPDFViewport = false
     @State private var isTextPaginating = false
     @State private var canonicalTextLayout: TextPageLayout?
+    @State private var isDualTextSpreadActive = false
     @State private var saveTask: Task<Void, Never>?
     @State private var activeSelection: TextRange?
     @State private var selectionDragAnchor: Int?
@@ -73,6 +75,7 @@ struct ReaderView: View {
     @State private var isFloatingNotebookDockedAsSidebar = false
     @State private var isCapturingNoteScreenshot = false
     @State private var bindNoteTarget: BindNoteTarget?
+    @State private var isEndOfBookAlertPresented = false
     @FocusState private var isKeyboardFocused: Bool
     #if os(macOS)
     @State private var macKeyMonitor: Any?
@@ -102,6 +105,10 @@ struct ReaderView: View {
 
     private var typographyPreset: ReaderTypographyPreset {
         ReaderTypographyPreset(rawValue: typographyPresetRawValue) ?? .normal
+    }
+
+    private var textLandscapeLayout: TextLandscapeLayoutMode {
+        TextLandscapeLayoutMode(rawValue: textLandscapeLayoutRawValue) ?? .splitSinglePage
     }
 
     private var preferredAnnotationColor: AnnotationColor {
@@ -195,22 +202,34 @@ struct ReaderView: View {
     }
 
     var body: some View {
+        DuoAdaptiveShell(
+            railVisible: isChromeVisible && !isCapturingNoteScreenshot,
+            background: { readerBackground },
+            content: { duo in
         GeometryReader { outerProxy in
             let sidebarEligible = outerProxy.size.width > outerProxy.size.height && outerProxy.size.width >= 760
-            let notebookSidebarEligible = outerProxy.size.width >= 640
+            let notebookSidebarEligible = outerProxy.size.width > outerProxy.size.height && outerProxy.size.width >= 640
             let showDockedNotebookSidebar = notebookSidebarEligible
                 && isFloatingNotebookDockedAsSidebar
                 && hasValidFloatingNotebook
             let showDockedLeftSidebar = sidebarEligible && isLeftLibrarySidebarPresented
             let showSidebar = (sidebarEligible && hasActiveRightSidebarPanel) || showDockedNotebookSidebar
-            let leftSidebarWidth = min(max(outerProxy.size.width * 0.27, 276), 320)
-            let sidebarWidth: CGFloat = sidebarEligible
-                ? min(max(outerProxy.size.width * 0.36, 360), 440)
-                : min(max(outerProxy.size.width * 0.44, 320), 380)
+            let hasDockedSidePanel = showDockedLeftSidebar || showSidebar
+            let leftSidebarWidth: CGFloat = duo.isActive
+                ? min(max(outerProxy.size.width * 0.34, 260), 300)
+                : min(max(outerProxy.size.width * 0.27, 276), 320)
+            let sidebarWidth: CGFloat = {
+                if duo.isActive {
+                    // Fold-aligned split on iPhone Duo: right panel occupies the right half (~48%)
+                    // while the reading page stays crisp on the left half.
+                    return min(max(outerProxy.size.width * 0.48, 340), 392)
+                }
+                return sidebarEligible
+                    ? min(max(outerProxy.size.width * 0.36, 360), 440)
+                    : min(max(outerProxy.size.width * 0.44, 320), 380)
+            }()
 
             ZStack {
-                readerBackground
-
                 HStack(spacing: 0) {
                     if showDockedLeftSidebar {
                         leftLibrarySidebarView
@@ -222,7 +241,14 @@ struct ReaderView: View {
                     }
 
                     GeometryReader { proxy in
-                        let metrics = ReaderMetrics(size: proxy.size, fullWindowSize: outerProxy.size)
+                        let metrics = ReaderMetrics(
+                            size: proxy.size,
+                            fullWindowSize: outerProxy.size,
+                            isDuoRailActive: duo.isActive,
+                            isTopBarBesideStatus: duo.isTopBarBesideStatus,
+                            hasDockedSidePanel: hasDockedSidePanel,
+                            textLandscapeLayout: textLandscapeLayout
+                        )
 
                         ZStack {
                             readerContent(metrics: metrics)
@@ -230,14 +256,58 @@ struct ReaderView: View {
                 #if !canImport(UIKit)
                 if isHandwritingMode, pager.isReady {
                     if model.isText {
-                        TXTHandwritingLiveCanvas(
-                            bookID: book.id,
-                            pageIndex: pager.currentPage,
-                            displaySize: metrics.size,
-                            handwritingMap: txtHandwritingMap(for: pager.currentPage, metrics: metrics),
-                            store: library.pdfDrawingStore,
-                            toolController: handwritingController
-                        )
+                        if let pagination = model.pagination, let canonicalTextLayout, metrics.isDualFullTextSpread {
+                            let targets = visibleTextPageTargets(
+                                forSlot: pager.currentPage,
+                                metrics: metrics,
+                                canonical: canonicalTextLayout,
+                                pagination: pagination
+                            )
+                            let halfW = metrics.size.width * 0.5
+                            let halfSize = CGSize(width: halfW, height: metrics.size.height)
+                            HStack(spacing: 0) {
+                                if let left = targets.first {
+                                    TXTHandwritingLiveCanvas(
+                                        bookID: book.id,
+                                        pageIndex: left.pageIndex,
+                                        displaySize: halfSize,
+                                        handwritingMap: txtHandwritingMap(for: left, pagination: pagination),
+                                        store: library.pdfDrawingStore,
+                                        toolController: handwritingController
+                                    )
+                                    .frame(width: halfW, height: metrics.size.height)
+                                }
+                                if targets.count > 1 {
+                                    let right = targets[1]
+                                    let shiftedRight = TextPageHitTarget(
+                                        pageIndex: right.pageIndex,
+                                        renderLayout: right.renderLayout,
+                                        canvasOrigin: CGPoint(x: right.canvasOrigin.x - halfW, y: right.canvasOrigin.y)
+                                    )
+                                    TXTHandwritingLiveCanvas(
+                                        bookID: book.id,
+                                        pageIndex: right.pageIndex,
+                                        displaySize: halfSize,
+                                        handwritingMap: txtHandwritingMap(for: shiftedRight, pagination: pagination),
+                                        store: library.pdfDrawingStore,
+                                        toolController: handwritingController
+                                    )
+                                    .frame(width: halfW, height: metrics.size.height)
+                                } else {
+                                    Color.clear.frame(width: halfW, height: metrics.size.height)
+                                }
+                            }
+                            .frame(width: metrics.size.width, height: metrics.size.height)
+                        } else {
+                            TXTHandwritingLiveCanvas(
+                                bookID: book.id,
+                                pageIndex: canonicalPage(forPagerSlot: pager.currentPage),
+                                displaySize: metrics.size,
+                                handwritingMap: txtHandwritingMap(for: canonicalPage(forPagerSlot: pager.currentPage), metrics: metrics),
+                                store: library.pdfDrawingStore,
+                                toolController: handwritingController
+                            )
+                        }
                     } else {
                         pdfHandwritingLiveLayer(metrics: metrics)
                     }
@@ -251,7 +321,7 @@ struct ReaderView: View {
                 }
 
                 if !isCapturingNoteScreenshot {
-                    chrome(metrics: metrics)
+                    chrome(metrics: metrics, duo: duo)
                 }
 
                 if isCapturingNoteScreenshot {
@@ -292,7 +362,7 @@ struct ReaderView: View {
                             }
                         )
                         .padding(.horizontal, 12)
-                        .padding(.bottom, isChromeVisible ? (metrics.isCompactHeight ? 54 : 74) : 18)
+                        .padding(.bottom, isChromeVisible ? (metrics.isSleekChrome ? 54 : 74) : 18)
                     }
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
@@ -348,14 +418,14 @@ struct ReaderView: View {
                             }
                         )
                         .padding(.horizontal, 18)
-                        .padding(.bottom, isChromeVisible ? (metrics.isCompactHeight ? 60 : 82) : 26)
+                        .padding(.bottom, isChromeVisible ? (metrics.isSleekChrome ? 60 : 82) : 26)
                     }
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .zIndex(5)
                 }
 
                 if let toastMessage {
-                    toastBanner(toastMessage)
+                    toastBanner(toastMessage, topPadding: duo.isTopBarBesideStatus ? 76 : 18)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
@@ -527,11 +597,48 @@ struct ReaderView: View {
             }
             .onChange(of: proxy.size, initial: true) { _, newSize in
                 guard newSize.width > 2, newSize.height > 2 else { return }
-                let updatedMetrics = ReaderMetrics(size: newSize, fullWindowSize: outerProxy.size)
+                let updatedMetrics = ReaderMetrics(
+                    size: newSize,
+                    fullWindowSize: outerProxy.size,
+                    isDuoRailActive: duo.isActive,
+                    isTopBarBesideStatus: duo.isTopBarBesideStatus,
+                    hasDockedSidePanel: hasDockedSidePanel,
+                    textLandscapeLayout: textLandscapeLayout
+                )
                 latestReaderMetrics = updatedMetrics
+                syncDualSpreadStateIfNeeded(metrics: updatedMetrics)
                 if !model.isText, pager.isReady, !hasRestoredPDFViewport {
                     restorePDFViewportIfNeeded(metrics: updatedMetrics)
                 }
+            }
+            .onChange(of: hasDockedSidePanel) { _, isPanelOpen in
+                let updatedMetrics = ReaderMetrics(
+                    size: proxy.size,
+                    fullWindowSize: outerProxy.size,
+                    isDuoRailActive: duo.isActive,
+                    isTopBarBesideStatus: duo.isTopBarBesideStatus,
+                    hasDockedSidePanel: isPanelOpen,
+                    textLandscapeLayout: textLandscapeLayout
+                )
+                latestReaderMetrics = updatedMetrics
+                syncDualSpreadStateIfNeeded(metrics: updatedMetrics)
+            }
+            .onChange(of: textLandscapeLayoutRawValue) { _, _ in
+                let updatedMetrics = ReaderMetrics(
+                    size: proxy.size,
+                    fullWindowSize: outerProxy.size,
+                    isDuoRailActive: duo.isActive,
+                    isTopBarBesideStatus: duo.isTopBarBesideStatus,
+                    hasDockedSidePanel: hasDockedSidePanel,
+                    textLandscapeLayout: textLandscapeLayout
+                )
+                latestReaderMetrics = updatedMetrics
+                refreshCanonicalTextLayout(
+                    outerSize: outerProxy.size,
+                    safeAreaInsets: outerProxy.safeAreaInsets,
+                    duo: duo
+                )
+                syncDualSpreadStateIfNeeded(metrics: updatedMetrics)
             }
             .onChange(of: themeRawValue) { _, _ in
                 model.recolorPagination(theme: theme)
@@ -671,7 +778,7 @@ struct ReaderView: View {
 
                         leftLibrarySidebarView
                             .frame(width: min(outerProxy.size.width * 0.78, 320))
-                            .padding(.top, 10)
+                            .padding(.top, duo.isTopBarBesideStatus ? 20 : 10)
                             .padding(.leading, 10)
                             .padding(.bottom, 10)
                             .transition(.move(edge: .leading).combined(with: .opacity))
@@ -688,28 +795,22 @@ struct ReaderView: View {
                 if isLandscapeSidebarMode != eligible {
                     isLandscapeSidebarMode = eligible
                 }
-                // Keep TXT canonical pagination bound to the full window viewport so
-                // opening or closing left/right sidebars scales the exact same page
-                // content without repaginating or altering line breaks.
-                let fullViewportSize = CGSize(
-                    width: newSize.width + outerProxy.safeAreaInsets.leading + outerProxy.safeAreaInsets.trailing,
-                    height: newSize.height + outerProxy.safeAreaInsets.top + outerProxy.safeAreaInsets.bottom
-                )
-                let verticalSafeInset = outerProxy.safeAreaInsets.top + outerProxy.safeAreaInsets.bottom
-                let desiredLayout = makeCanonicalLayout(
-                    fullViewportSize: fullViewportSize,
-                    verticalSafeInset: verticalSafeInset
-                )
-                if let existing = canonicalTextLayout {
-                    if abs(existing.size.width - desiredLayout.size.width) > 4 ||
-                        abs(existing.size.height - desiredLayout.size.height) > 4 {
-                        canonicalTextLayout = desiredLayout
-                    }
-                } else {
-                    canonicalTextLayout = desiredLayout
+                let canDockNote = newSize.width > newSize.height && newSize.width >= 640
+                if !canDockNote && isFloatingNotebookDockedAsSidebar {
+                    isFloatingNotebookDockedAsSidebar = false
                 }
+                refreshCanonicalTextLayout(
+                    outerSize: newSize,
+                    safeAreaInsets: outerProxy.safeAreaInsets,
+                    duo: duo
+                )
             }
         }
+            },
+            rightRail: { _ in
+                duoReaderRightRail
+            }
+        )
         .ignoresSafeArea(.keyboard)
         .background(theme.pageColor.ignoresSafeArea())
         .preferredColorScheme(theme.preferredColorScheme)
@@ -777,6 +878,16 @@ struct ReaderView: View {
         }
         .sheet(item: $bindNoteTarget) { target in
             bindNotePickerSheet(for: target)
+        }
+        .alert(L10n.tr("已到最后一页"), isPresented: $isEndOfBookAlertPresented) {
+            Button(L10n.tr("返回书库")) {
+                saveTask?.cancel()
+                saveProgress()
+                dismiss()
+            }
+            Button(L10n.tr("留在本页"), role: .cancel) {}
+        } message: {
+            Text(L10n.fmt("你已经读完《%@》的最后一页。", currentBookTitle))
         }
     }
 
@@ -955,8 +1066,8 @@ struct ReaderView: View {
             bookTitle: currentBookTitle,
             isPDF: !model.isText,
             pdfFileURL: model.isText ? nil : library.fileURL(for: book),
-            pageCount: max(1, pager.pageCount),
-            currentPage: pager.currentPage,
+            pageCount: max(1, model.isText ? model.pageCount : pager.pageCount),
+            currentPage: model.isText ? canonicalPage(forPagerSlot: pager.currentPage) : pager.currentPage,
             theme: theme,
             buildContext: { question, scope in
                 await buildWholeDocumentAIContext(for: question, scope: scope)
@@ -1116,8 +1227,11 @@ struct ReaderView: View {
                 handwritingBookID: book.id,
                 drawingStore: library.pdfDrawingStore,
                 handwritingController: handwritingController,
-                txtHandwritingMapProvider: { pageIndex in
-                    txtHandwritingMap(for: pageIndex, metrics: metrics)
+                txtHandwritingMapProvider: { slotIndex in
+                    txtHandwritingMap(for: canonicalPage(forPagerSlot: slotIndex), metrics: metrics)
+                },
+                txtSpreadHandwritingProvider: { slotIndex in
+                    txtSpreadHandwritingDescriptor(forSlot: slotIndex, metrics: metrics)
                 },
                 isHandwritingMode: isHandwritingMode,
                 onPencilDrawingStarted: {
@@ -1153,7 +1267,8 @@ struct ReaderView: View {
                     #endif
                 },
                 onCenterTap: toggleChrome,
-                onPageCommitted: handlePageCommitted
+                onPageCommitted: handlePageCommitted,
+                onReachEnd: notifyTXTReachedEnd
             ) { pageIndex in
                 textPage(at: pageIndex, metrics: metrics)
             }
@@ -1161,63 +1276,71 @@ struct ReaderView: View {
     }
 
     @ViewBuilder
-    private func textPage(at pageIndex: Int, metrics: ReaderMetrics) -> some View {
+    private func textPage(at slotIndex: Int, metrics: ReaderMetrics) -> some View {
         if let pagination = model.pagination,
            let canonicalTextLayout {
-            let renderLayout = metrics.renderTextLayout(canonical: canonicalTextLayout)
-            let pageRange = pagination.range(at: pageIndex)
+            let targets = visibleTextPageTargets(
+                forSlot: slotIndex,
+                metrics: metrics,
+                canonical: canonicalTextLayout,
+                pagination: pagination
+            )
             let _ = library.annotationStore.revision
             let drawingRevision = library.pdfDrawingStore.revision
-            let pageAnnotations = library.annotationStore.annotations(
-                for: book.id,
-                intersecting: pageRange
-            )
-            let isCurrentPage = (pageIndex == pager.currentPage)
+            let isCurrentSlot = (slotIndex == pager.currentPage)
 
             ZStack {
                 pagePaperSurface
 
-                TextPageCanvas(
-                    pagination: pagination,
-                    pageIndex: pageIndex,
-                    renderLayout: renderLayout,
-                    annotations: pageAnnotations,
-                    activeSelection: isCurrentPage ? activeSelection : nil,
-                    focusedAnnotationID: isCurrentPage ? (focusedAnnotationID ?? jumpHighlightAnnotationID) : nil,
-                    isDarkTheme: theme == .night,
-                    accentColor: theme.accentPlatformColor
-                )
-                .frame(
-                    width: renderLayout.size.width,
-                    height: renderLayout.size.height
-                )
-                .clipped()
-                .position(
-                    x: metrics.size.width / 2,
-                    y: metrics.txtContentTop + renderLayout.size.height / 2
-                )
+                ForEach(targets, id: \.pageIndex) { target in
+                    let pageRange = pagination.range(at: target.pageIndex)
+                    let pageAnnotations = library.annotationStore.annotations(
+                        for: book.id,
+                        intersecting: pageRange
+                    )
 
-                // Saved TXT handwriting strokes: curl seamlessly with the book page.
-                let pageHandwritingMap = txtHandwritingMap(for: pageIndex, metrics: metrics)
-                #if canImport(PencilKit) && canImport(UIKit)
-                if !isCurrentPage || pager.isInteracting {
-                    TXTHandwritingStaticOverlay(
-                        drawingData: library.pdfDrawingStore.pkDrawingData(bookID: book.id, pageIndex: pageIndex),
-                        displaySize: metrics.size,
-                        handwritingMap: pageHandwritingMap,
-                        revision: drawingRevision
+                    TextPageCanvas(
+                        pagination: pagination,
+                        pageIndex: target.pageIndex,
+                        renderLayout: target.renderLayout,
+                        annotations: pageAnnotations,
+                        activeSelection: isCurrentSlot ? activeSelection : nil,
+                        focusedAnnotationID: isCurrentSlot ? (focusedAnnotationID ?? jumpHighlightAnnotationID) : nil,
+                        isDarkTheme: theme == .night,
+                        accentColor: theme.accentPlatformColor
                     )
-                }
-                #else
-                let _ = drawingRevision
-                if !(isCurrentPage && isHandwritingMode) {
-                    TXTHandwritingStaticOverlay(
-                        strokes: library.pdfDrawingStore.portableStrokes(bookID: book.id, pageIndex: pageIndex),
-                        displaySize: metrics.size,
-                        handwritingMap: pageHandwritingMap
+                    .frame(
+                        width: target.renderLayout.size.width,
+                        height: target.renderLayout.size.height
                     )
+                    .clipped()
+                    .position(
+                        x: target.canvasOrigin.x + target.renderLayout.size.width / 2,
+                        y: target.canvasOrigin.y + target.renderLayout.size.height / 2
+                    )
+
+                    // Saved TXT handwriting strokes: curl seamlessly with each book page.
+                    let pageHandwritingMap = txtHandwritingMap(for: target, pagination: pagination)
+                    #if canImport(PencilKit) && canImport(UIKit)
+                    if !isCurrentSlot || pager.isInteracting {
+                        TXTHandwritingStaticOverlay(
+                            drawingData: library.pdfDrawingStore.pkDrawingData(bookID: book.id, pageIndex: target.pageIndex),
+                            displaySize: metrics.size,
+                            handwritingMap: pageHandwritingMap,
+                            revision: drawingRevision
+                        )
+                    }
+                    #else
+                    let _ = drawingRevision
+                    if !(isCurrentSlot && isHandwritingMode) {
+                        TXTHandwritingStaticOverlay(
+                            strokes: library.pdfDrawingStore.portableStrokes(bookID: book.id, pageIndex: target.pageIndex),
+                            displaySize: metrics.size,
+                            handwritingMap: pageHandwritingMap
+                        )
+                    }
+                    #endif
                 }
-                #endif
             }
             .frame(width: metrics.size.width, height: metrics.size.height)
         } else {
@@ -1232,26 +1355,31 @@ struct ReaderView: View {
     ) {
         guard let pagination = model.pagination,
               let canonicalTextLayout,
-              !isTextPaginating
+              !isTextPaginating,
+              let target = resolveTextHitTarget(
+                  at: readerPoint,
+                  forSlot: pager.currentPage,
+                  metrics: metrics,
+                  canonical: canonicalTextLayout,
+                  pagination: pagination
+              )
         else {
             return
         }
 
-        let renderLayout = metrics.renderTextLayout(canonical: canonicalTextLayout)
-        let canvasOrigin = textCanvasOrigin(renderLayout: renderLayout, metrics: metrics)
         let localPoint = CGPoint(
-            x: readerPoint.x - canvasOrigin.x,
-            y: readerPoint.y - canvasOrigin.y
+            x: readerPoint.x - target.canvasOrigin.x,
+            y: readerPoint.y - target.canvasOrigin.y
         )
         let geometry = CoreTextPageGeometry.geometry(
             for: pagination,
-            pageIndex: pager.currentPage,
-            renderLayout: renderLayout
+            pageIndex: target.pageIndex,
+            renderLayout: target.renderLayout
         )
 
         switch phase {
         case .began:
-            guard CGRect(origin: .zero, size: renderLayout.size).insetBy(dx: -12, dy: -12).contains(localPoint) else {
+            guard CGRect(origin: .zero, size: target.renderLayout.size).insetBy(dx: -12, dy: -12).contains(localPoint) else {
                 return
             }
             beginSelection(at: localPoint, geometry: geometry, pagination: pagination)
@@ -1267,23 +1395,28 @@ struct ReaderView: View {
         guard !isHandwritingMode,
               !isTextPaginating,
               let pagination = model.pagination,
-              let canonicalTextLayout
+              let canonicalTextLayout,
+              let target = resolveTextHitTarget(
+                  at: readerPoint,
+                  forSlot: pager.currentPage,
+                  metrics: metrics,
+                  canonical: canonicalTextLayout,
+                  pagination: pagination
+              )
         else {
             return false
         }
-        let renderLayout = metrics.renderTextLayout(canonical: canonicalTextLayout)
-        let canvasOrigin = textCanvasOrigin(renderLayout: renderLayout, metrics: metrics)
         let localPoint = CGPoint(
-            x: readerPoint.x - canvasOrigin.x,
-            y: readerPoint.y - canvasOrigin.y
+            x: readerPoint.x - target.canvasOrigin.x,
+            y: readerPoint.y - target.canvasOrigin.y
         )
-        guard CGRect(origin: .zero, size: renderLayout.size).contains(localPoint) else {
+        guard CGRect(origin: .zero, size: target.renderLayout.size).contains(localPoint) else {
             return false
         }
         let geometry = CoreTextPageGeometry.geometry(
             for: pagination,
-            pageIndex: pager.currentPage,
-            renderLayout: renderLayout
+            pageIndex: target.pageIndex,
+            renderLayout: target.renderLayout
         )
         return geometry.characterOffset(at: localPoint, strict: true) != nil
     }
@@ -1296,26 +1429,31 @@ struct ReaderView: View {
         guard !isHandwritingMode,
               !isTextPaginating,
               let pagination = model.pagination,
-              let canonicalTextLayout
+              let canonicalTextLayout,
+              let target = resolveTextHitTarget(
+                  at: readerPoint,
+                  forSlot: pager.currentPage,
+                  metrics: metrics,
+                  canonical: canonicalTextLayout,
+                  pagination: pagination
+              )
         else {
             return false
         }
 
-        let renderLayout = metrics.renderTextLayout(canonical: canonicalTextLayout)
-        let canvasOrigin = textCanvasOrigin(renderLayout: renderLayout, metrics: metrics)
         let localPoint = CGPoint(
-            x: readerPoint.x - canvasOrigin.x,
-            y: readerPoint.y - canvasOrigin.y
+            x: readerPoint.x - target.canvasOrigin.x,
+            y: readerPoint.y - target.canvasOrigin.y
         )
         let geometry = CoreTextPageGeometry.geometry(
             for: pagination,
-            pageIndex: pager.currentPage,
-            renderLayout: renderLayout
+            pageIndex: target.pageIndex,
+            renderLayout: target.renderLayout
         )
 
         // 1. Clicking a saved annotation opens its edit/note popover.
-        if CGRect(origin: .zero, size: renderLayout.size).insetBy(dx: -8, dy: -8).contains(localPoint) {
-            let pageRange = pagination.range(at: pager.currentPage)
+        if CGRect(origin: .zero, size: target.renderLayout.size).insetBy(dx: -8, dy: -8).contains(localPoint) {
+            let pageRange = pagination.range(at: target.pageIndex)
             let pageAnnotations = library.annotationStore.annotations(for: book.id, intersecting: pageRange)
             if !pageAnnotations.isEmpty,
                let tapped = geometry.hitTestAnnotation(at: localPoint, annotations: pageAnnotations),
@@ -1364,7 +1502,14 @@ struct ReaderView: View {
         guard !isHandwritingMode,
               !isTextPaginating,
               let pagination = model.pagination,
-              let canonicalTextLayout
+              let canonicalTextLayout,
+              let target = resolveTextHitTarget(
+                  at: readerPoint,
+                  forSlot: pager.currentPage,
+                  metrics: metrics,
+                  canonical: canonicalTextLayout,
+                  pagination: pagination
+              )
         else {
             if phase == .ended {
                 isDraggingTextSelection = false
@@ -1373,21 +1518,19 @@ struct ReaderView: View {
             return
         }
 
-        let renderLayout = metrics.renderTextLayout(canonical: canonicalTextLayout)
-        let canvasOrigin = textCanvasOrigin(renderLayout: renderLayout, metrics: metrics)
         let localPoint = CGPoint(
-            x: readerPoint.x - canvasOrigin.x,
-            y: readerPoint.y - canvasOrigin.y
+            x: readerPoint.x - target.canvasOrigin.x,
+            y: readerPoint.y - target.canvasOrigin.y
         )
         let geometry = CoreTextPageGeometry.geometry(
             for: pagination,
-            pageIndex: pager.currentPage,
-            renderLayout: renderLayout
+            pageIndex: target.pageIndex,
+            renderLayout: target.renderLayout
         )
 
         switch phase {
         case .began:
-            guard CGRect(origin: .zero, size: renderLayout.size).insetBy(dx: -18, dy: -18).contains(localPoint),
+            guard CGRect(origin: .zero, size: target.renderLayout.size).insetBy(dx: -18, dy: -18).contains(localPoint),
                   let anchorOffset = geometry.characterOffset(at: localPoint, strict: false)
             else {
                 selectionDragAnchor = nil
@@ -1465,29 +1608,34 @@ struct ReaderView: View {
         }
 
         guard let pagination = model.pagination,
-              let canonicalTextLayout
+              let canonicalTextLayout,
+              let target = resolveTextHitTarget(
+                  at: readerPoint,
+                  forSlot: pager.currentPage,
+                  metrics: metrics,
+                  canonical: canonicalTextLayout,
+                  pagination: pagination
+              )
         else {
             return false
         }
 
-        let renderLayout = metrics.renderTextLayout(canonical: canonicalTextLayout)
-        let canvasOrigin = textCanvasOrigin(renderLayout: renderLayout, metrics: metrics)
         let localPoint = CGPoint(
-            x: readerPoint.x - canvasOrigin.x,
-            y: readerPoint.y - canvasOrigin.y
+            x: readerPoint.x - target.canvasOrigin.x,
+            y: readerPoint.y - target.canvasOrigin.y
         )
-        guard CGRect(origin: .zero, size: renderLayout.size).insetBy(dx: -8, dy: -8).contains(localPoint) else {
+        guard CGRect(origin: .zero, size: target.renderLayout.size).insetBy(dx: -8, dy: -8).contains(localPoint) else {
             return false
         }
 
-        let pageRange = pagination.range(at: pager.currentPage)
+        let pageRange = pagination.range(at: target.pageIndex)
         let pageAnnotations = library.annotationStore.annotations(for: book.id, intersecting: pageRange)
         guard !pageAnnotations.isEmpty else { return false }
 
         let geometry = CoreTextPageGeometry.geometry(
             for: pagination,
-            pageIndex: pager.currentPage,
-            renderLayout: renderLayout
+            pageIndex: target.pageIndex,
+            renderLayout: target.renderLayout
         )
         guard let tappedAnnotation = geometry.hitTestAnnotation(at: localPoint, annotations: pageAnnotations) else {
             return false
@@ -1507,19 +1655,30 @@ struct ReaderView: View {
     private func annotationOverlayLayer(metrics: ReaderMetrics) -> some View {
         if let pagination = model.pagination,
            let canonicalTextLayout {
-            let renderLayout = metrics.renderTextLayout(canonical: canonicalTextLayout)
-            let canvasOrigin = textCanvasOrigin(renderLayout: renderLayout, metrics: metrics)
-            let geometry = CoreTextPageGeometry.geometry(
-                for: pagination,
-                pageIndex: pager.currentPage,
-                renderLayout: renderLayout
-            )
             let focusedAnnotation = focusedAnnotationID.flatMap {
                 library.annotationStore.annotation(id: $0, bookID: book.id)
             }
             let targetRange = activeSelection ?? focusedAnnotation?.range
+            let visibleTargets = visibleTextPageTargets(
+                forSlot: pager.currentPage,
+                metrics: metrics,
+                canonical: canonicalTextLayout,
+                pagination: pagination
+            )
+            let resolvedTarget: TextPageHitTarget? = {
+                guard let targetRange else { return visibleTargets.first }
+                return visibleTargets.first(where: {
+                    NSIntersectionRange(pagination.range(at: $0.pageIndex), targetRange.nsRange).length > 0
+                }) ?? visibleTargets.first
+            }()
 
-            if let targetRange {
+            if let targetRange, let resolvedTarget {
+                let canvasOrigin = resolvedTarget.canvasOrigin
+                let geometry = CoreTextPageGeometry.geometry(
+                    for: pagination,
+                    pageIndex: resolvedTarget.pageIndex,
+                    renderLayout: resolvedTarget.renderLayout
+                )
                 let localRects = geometry.viewRects(for: targetRange)
                 let viewRects = localRects.map { $0.offsetBy(dx: canvasOrigin.x, dy: canvasOrigin.y) }
 
@@ -1811,7 +1970,7 @@ struct ReaderView: View {
             return
         }
 
-        let previousPage = pager.currentPage
+        let previousPage = canonicalPage(forPagerSlot: pager.currentPage)
         let previousOffset = model.currentTextOffset
         let targetPage = pagination.pageIndex(containingCharacter: chapter.characterOffset)
 
@@ -1840,7 +1999,7 @@ struct ReaderView: View {
             return
         }
 
-        let previousPage = pager.currentPage
+        let previousPage = canonicalPage(forPagerSlot: pager.currentPage)
         let previousOffset = model.currentTextOffset
         let targetPage = pagination.pageIndex(containingCharacter: annotation.range.location)
 
@@ -1942,6 +2101,19 @@ struct ReaderView: View {
         }
     }
 
+    private func notifyTXTReachedEnd() {
+        guard model.isText,
+              pager.isReady,
+              !isTextPaginating,
+              !model.isTextPaginationIncomplete,
+              !isEndOfBookAlertPresented
+        else {
+            return
+        }
+        clearAnnotationInteraction()
+        isEndOfBookAlertPresented = true
+    }
+
     private func stepPage(by delta: Int) {
         guard pager.isReady, pager.pageCount > 0 else { return }
         if !model.isText {
@@ -1952,16 +2124,20 @@ struct ReaderView: View {
             }
             return
         }
+        if delta > 0 && pager.isLastPage {
+            notifyTXTReachedEnd()
+            return
+        }
         #if canImport(UIKit)
         let bypassCurl = isHandwritingMode && handwritingController.allowFingerDrawing
         #else
         let bypassCurl = isHandwritingMode
         #endif
         if bypassCurl {
-            let next = min(max(pager.currentPage + delta, 0), pager.pageCount - 1)
-            guard next != pager.currentPage else { return }
-            configurePagerWithoutAnimation(page: next)
-            handlePageCommitted(next)
+            let nextSlot = min(max(pager.currentPage + delta, 0), pager.pageCount - 1)
+            guard nextSlot != pager.currentPage else { return }
+            configurePagerWithoutAnimation(page: canonicalPage(forPagerSlot: nextSlot))
+            handlePageCommitted(nextSlot)
         } else if delta < 0 {
             pager.requestPrevious()
         } else if delta > 0 {
@@ -1986,6 +2162,120 @@ struct ReaderView: View {
             renderLayout: renderLayout
         )
         return geometry.handwritingMap(canvasOrigin: origin)
+    }
+
+    private func txtHandwritingMap(
+        for target: TextPageHitTarget,
+        pagination: TextPagination
+    ) -> TXTPageHandwritingMap {
+        let geometry = CoreTextPageGeometry.geometry(
+            for: pagination,
+            pageIndex: target.pageIndex,
+            renderLayout: target.renderLayout
+        )
+        return geometry.handwritingMap(canvasOrigin: target.canvasOrigin)
+    }
+
+    private func txtSpreadHandwritingDescriptor(
+        forSlot slotIndex: Int,
+        metrics: ReaderMetrics
+    ) -> TXTSpreadHandwritingDescriptor? {
+        guard let pagination = model.pagination, let canonicalTextLayout else { return nil }
+        let targets = visibleTextPageTargets(
+            forSlot: slotIndex,
+            metrics: metrics,
+            canonical: canonicalTextLayout,
+            pagination: pagination
+        )
+        guard let primary = targets.first else { return nil }
+        let primaryMap = txtHandwritingMap(for: primary, pagination: pagination)
+        let secondary = targets.count > 1 ? targets[1] : nil
+        let secondaryMap = secondary.map { txtHandwritingMap(for: $0, pagination: pagination) }
+        return TXTSpreadHandwritingDescriptor(
+            primaryPageIndex: primary.pageIndex,
+            primaryMap: primaryMap,
+            secondaryPageIndex: secondary?.pageIndex,
+            secondaryMap: secondaryMap,
+            spineScreenX: metrics.size.width * 0.5
+        )
+    }
+
+    private func visibleTextPageTargets(
+        forSlot slotIndex: Int,
+        metrics: ReaderMetrics,
+        canonical: TextPageLayout,
+        pagination: TextPagination
+    ) -> [TextPageHitTarget] {
+        let total = max(1, pagination.pageCount)
+        if metrics.isDualFullTextSpread {
+            let placement = metrics.dualFullPortraitPlacement(canonical: canonical)
+            let leftIndex = min(max(slotIndex * 2, 0), total - 1)
+            var targets = [
+                TextPageHitTarget(
+                    pageIndex: leftIndex,
+                    renderLayout: placement.pageLayout,
+                    canvasOrigin: placement.leftOrigin
+                )
+            ]
+            let rightIndex = leftIndex + 1
+            if rightIndex < total {
+                targets.append(
+                    TextPageHitTarget(
+                        pageIndex: rightIndex,
+                        renderLayout: placement.pageLayout,
+                        canvasOrigin: placement.rightOrigin
+                    )
+                )
+            }
+            return targets
+        }
+
+        let pageIndex = min(max(canonicalPage(forPagerSlot: slotIndex), 0), total - 1)
+        let renderLayout = metrics.renderTextLayout(canonical: canonical)
+        let origin = textCanvasOrigin(renderLayout: renderLayout, metrics: metrics)
+        return [
+            TextPageHitTarget(
+                pageIndex: pageIndex,
+                renderLayout: renderLayout,
+                canvasOrigin: origin
+            )
+        ]
+    }
+
+    private func resolveTextHitTarget(
+        at readerPoint: CGPoint,
+        forSlot slotIndex: Int,
+        metrics: ReaderMetrics,
+        canonical: TextPageLayout,
+        pagination: TextPagination
+    ) -> TextPageHitTarget? {
+        let targets = visibleTextPageTargets(
+            forSlot: slotIndex,
+            metrics: metrics,
+            canonical: canonical,
+            pagination: pagination
+        )
+        guard targets.count > 1 else { return targets.first }
+        if readerPoint.x >= metrics.size.width * 0.5 {
+            return targets[1]
+        }
+        return targets[0]
+    }
+
+    private func pagerSlotCount(forCanonicalCount count: Int) -> Int {
+        guard model.isText, isDualTextSpreadActive else { return max(1, count) }
+        return max(1, (count + 1) / 2)
+    }
+
+    private func pagerSlot(forCanonicalPage page: Int) -> Int {
+        guard model.isText, isDualTextSpreadActive else { return max(0, page) }
+        return max(0, page / 2)
+    }
+
+    private func canonicalPage(forPagerSlot slot: Int) -> Int {
+        guard model.isText, isDualTextSpreadActive else { return max(0, slot) }
+        let total = max(1, model.pageCount)
+        return min(max(0, slot * 2), total - 1)
     }
 
     private func textCanvasOrigin(renderLayout: TextPageLayout, metrics: ReaderMetrics) -> CGPoint {
@@ -2046,7 +2336,7 @@ struct ReaderView: View {
         }
     }
 
-    private func toastBanner(_ message: String) -> some View {
+    private func toastBanner(_ message: String, topPadding: CGFloat = 18) -> some View {
         VStack {
             Text(message)
                 .font(.system(size: 12.5, weight: .semibold))
@@ -2054,7 +2344,7 @@ struct ReaderView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .liquidGlassCapsule(tint: theme.pageColor.opacity(0.28))
-                .padding(.top, 18)
+                .padding(.top, topPadding)
 
             Spacer()
         }
@@ -3038,11 +3328,13 @@ struct ReaderView: View {
     }
 
     private func pdfSearchOverlay(metrics: ReaderMetrics) -> some View {
-        let compact = metrics.isCompactHeight
+        let compact = metrics.isSleekChrome
         #if os(macOS)
         let topOffset: CGFloat = 10
         #else
-        let topOffset: CGFloat = isChromeVisible ? (compact ? 54 : 68) : (compact ? 8 : 14)
+        let topOffset: CGFloat = metrics.isTopBarBesideStatus
+            ? (isChromeVisible ? 74 : 22)
+            : (isChromeVisible ? (compact ? 54 : 68) : (compact ? 8 : 14))
         #endif
         let trimmed = pdfSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -3253,14 +3545,21 @@ struct ReaderView: View {
         flashJumpHighlight(for: item.id)
     }
 
-    private func chrome(metrics: ReaderMetrics) -> some View {
-        let compact = metrics.isCompactHeight
+    private func chrome(metrics: ReaderMetrics, duo: DuoLayoutContext = .inactive) -> some View {
+        let compact = metrics.isSleekChrome
         let isNarrowPhone = metrics.isNarrowPhone
+        let barHeight: CGFloat = (compact || isNarrowPhone || duo.isTopBarBesideStatus) ? 46 : 54
         return VStack(spacing: 0) {
             #if !os(macOS)
-            topBar(compact: compact, isNarrowPhone: isNarrowPhone)
-                .padding(.horizontal, (compact || isNarrowPhone) ? 10 : 14)
-                .padding(.top, (compact || isNarrowPhone) ? 2 : 6)
+            topBar(
+                compact: compact || duo.isTopBarBesideStatus,
+                isNarrowPhone: isNarrowPhone,
+                isDuoRailActive: duo.isActive,
+                isBesideStatus: duo.isTopBarBesideStatus
+            )
+            .padding(.leading, duo.isTopBarBesideStatus ? 14 : ((compact || isNarrowPhone) ? 10 : 14))
+            .padding(.trailing, duo.isTopBarBesideStatus ? duo.topBarTrailingClearance : ((compact || isNarrowPhone) ? 10 : 14))
+            .padding(.top, duo.isTopBarBesideStatus ? duo.topBarTopPadding(barHeight: barHeight) : ((compact || isNarrowPhone) ? 2 : 6))
             #endif
 
             Spacer(minLength: compact ? 0 : 12)
@@ -3272,7 +3571,7 @@ struct ReaderView: View {
             }
 
             bottomBar(metrics: metrics)
-                .padding(.bottom, compact ? 2 : 8)
+                .padding(.bottom, metrics.isDuoDevice ? 12 : (compact ? 6 : 10))
         }
         .opacity(isChromeVisible ? 1 : 0)
         .offset(y: isChromeVisible ? 0 : 8)
@@ -3325,14 +3624,19 @@ struct ReaderView: View {
         .liquidGlassCapsule(tint: theme.pageColor.opacity(0.26), interactive: true)
     }
 
-    private func topBar(compact: Bool, isNarrowPhone: Bool = false) -> some View {
+    private func topBar(
+        compact: Bool,
+        isNarrowPhone: Bool = false,
+        isDuoRailActive: Bool = false,
+        isBesideStatus: Bool = false
+    ) -> some View {
         HStack(spacing: 0) {
             chromeButton(systemName: "chevron.left", label: "返回书库") {
                 saveTask?.cancel()
                 saveProgress()
                 dismiss()
             }
-            .frame(width: isNarrowPhone ? 38 : 44, height: 44)
+            .frame(width: (isNarrowPhone || isBesideStatus) ? 38 : 44, height: 44)
 
             if !isNarrowPhone {
                 Button {
@@ -3348,7 +3652,7 @@ struct ReaderView: View {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(isLeftLibrarySidebarPresented ? theme.accentColor : theme.inkColor)
-                        .frame(width: 38, height: 44)
+                        .frame(width: isBesideStatus ? 36 : 38, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(ReaderIconButtonStyle())
@@ -3360,7 +3664,7 @@ struct ReaderView: View {
                     clearAnnotationInteraction()
                     isChaptersListPresented = true
                 }
-                .frame(width: isNarrowPhone ? 36 : 40, height: 44)
+                .frame(width: (isNarrowPhone || isBesideStatus) ? 36 : 40, height: 44)
             } else {
                 Button {
                     clearAnnotationInteraction()
@@ -3370,14 +3674,14 @@ struct ReaderView: View {
                         Image(systemName: "graduationcap")
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(theme.inkColor)
-                            .frame(width: isNarrowPhone ? 36 : 40, height: 44)
+                            .frame(width: (isNarrowPhone || isBesideStatus) ? 36 : 40, height: 44)
                             .contentShape(Rectangle())
 
                         if hasBibTeXEntry {
                             Circle()
                                 .fill(theme.accentColor)
                                 .frame(width: 6, height: 6)
-                                .offset(x: isNarrowPhone ? -5 : -7, y: 11)
+                                .offset(x: (isNarrowPhone || isBesideStatus) ? -5 : -7, y: 11)
                         }
                     }
                 }
@@ -3397,7 +3701,12 @@ struct ReaderView: View {
 
             Spacer(minLength: isNarrowPhone ? 4 : 8)
 
-            if isNarrowPhone {
+            if isDuoRailActive {
+                // Keep the book title dead-center in the top capsule while action tools
+                // live in the vertical iPhone Duo right rail.
+                Color.clear
+                    .frame(width: isNarrowPhone ? 74 : 122, height: 1)
+            } else if isNarrowPhone {
                 if isHandwritingMode {
                     Button {
                         clearAnnotationInteraction()
@@ -3502,7 +3811,7 @@ struct ReaderView: View {
                 chromeButton(systemName: "textformat.size", label: "阅读设置") {
                     isSettingsPresented = true
                 }
-                .frame(width: 40, height: 44)
+                .frame(width: isBesideStatus ? 36 : 40, height: 44)
             } else {
                 wholeBookNoteTopBarButton
 
@@ -3565,14 +3874,14 @@ struct ReaderView: View {
                         Image(systemName: "highlighter")
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(isPDFAnnotationsSidebarActive ? theme.accentColor : theme.inkColor)
-                            .frame(width: 40, height: 44)
+                            .frame(width: isBesideStatus ? 36 : 40, height: 44)
                             .contentShape(Rectangle())
 
                         if !pdfBookAnnotations.isEmpty {
                             Circle()
                                 .fill(theme.accentColor)
                                 .frame(width: 6, height: 6)
-                                .offset(x: -7, y: 11)
+                                .offset(x: isBesideStatus ? -5 : -7, y: 11)
                         }
                     }
                 }
@@ -3585,6 +3894,154 @@ struct ReaderView: View {
         .frame(maxWidth: 760)
         .liquidGlassCapsule(tint: theme.pageColor.opacity(0.22))
         .frame(maxWidth: .infinity)
+    }
+
+    private var duoReaderRightRail: some View {
+        let linkedID = currentBook.linkedNotebookID
+        let hasValidLinkedBookNote = linkedID.flatMap { library.notebookStore.notebook(id: $0) } != nil
+        let isShowingBookNote = activeFloatingNotebookID != nil && activeFloatingNotebookID == linkedID
+        let isAISidebarActive = isLandscapeSidebarMode && (isBookAIQAPresented || selectionAIQAContext != nil)
+        let isTXTAnnotationsActive = isLandscapeSidebarMode && (isAnnotationsListPresented || noteEditorContext != nil)
+        let isPDFAnnotationsActive = isLandscapeSidebarMode && (isPDFAnnotationsListPresented || pdfNoteEditorContext != nil)
+
+        return DuoRightActionRail(tint: theme.pageColor.opacity(0.24)) {
+            DuoRailButton(
+                systemName: hasValidLinkedBookNote ? "note.text" : "square.and.pencil",
+                label: hasValidLinkedBookNote ? "整书手写笔记" : "绑定整书手写笔记",
+                foreground: isShowingBookNote ? theme.accentColor : theme.inkColor,
+                badgeColor: hasValidLinkedBookNote ? theme.accentColor : nil
+            ) {
+                clearAnnotationInteraction()
+                if let linkedID, library.notebookStore.notebook(id: linkedID) != nil {
+                    withAnimation(.snappy(duration: 0.24)) {
+                        if isShowingBookNote {
+                            activeFloatingNotebookID = nil
+                            activeFloatingAnnotationID = nil
+                        } else {
+                            activeFloatingNotebookID = linkedID
+                            floatingNoteContext = .wholeBook
+                            activeFloatingAnnotationID = nil
+                        }
+                    }
+                } else {
+                    bindNoteTarget = .wholeBook
+                }
+            }
+            .contextMenu {
+                if hasValidLinkedBookNote {
+                    Button {
+                        bindNoteTarget = .wholeBook
+                    } label: {
+                        Label("更换或解除绑定笔记", systemImage: "link")
+                    }
+                }
+            }
+
+            DuoRailButton(
+                systemName: "sparkles",
+                label: "AI 问答",
+                foreground: isAISidebarActive ? theme.accentColor : theme.inkColor,
+                badgeColor: library.aiStore.hasConversation(for: book.id) ? theme.accentColor : nil
+            ) {
+                clearAnnotationInteraction()
+                if isLandscapeSidebarMode {
+                    let shouldOpen = !isBookAIQAPresented
+                    withAnimation(.snappy(duration: 0.24)) {
+                        closeAllSidebarPanels()
+                        if shouldOpen && latestOuterWidth < 1240 {
+                            isLeftLibrarySidebarPresented = false
+                        }
+                        isBookAIQAPresented = shouldOpen
+                    }
+                } else {
+                    isBookAIQAPresented = true
+                }
+            }
+
+            if !model.isText {
+                DuoRailButton(
+                    systemName: "magnifyingglass",
+                    label: isPDFSearchPresented ? "关闭 PDF 搜索" : "搜索 PDF",
+                    foreground: isPDFSearchPresented ? theme.accentColor : theme.inkColor
+                ) {
+                    if isPDFSearchPresented {
+                        closePDFSearch()
+                    } else {
+                        openPDFSearch()
+                    }
+                }
+            }
+
+            DuoRailButton(
+                systemName: isHandwritingMode ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle",
+                label: isHandwritingMode ? "退出手写模式" : "手写批注",
+                foreground: isHandwritingMode ? theme.accentColor : theme.inkColor,
+                iconSize: 16.5
+            ) {
+                clearAnnotationInteraction()
+                withAnimation(.snappy(duration: 0.2)) {
+                    isHandwritingMode.toggle()
+                    if isHandwritingMode {
+                        handwritingController.applyDefaultFingerDrawingPolicy()
+                        isChromeVisible = true
+                    }
+                }
+            }
+
+            if model.isText {
+                DuoRailButton(
+                    systemName: "highlighter",
+                    label: "标注与笔记",
+                    foreground: isTXTAnnotationsActive ? theme.accentColor : theme.inkColor,
+                    badgeColor: !bookAnnotations.isEmpty ? theme.accentColor : nil
+                ) {
+                    clearAnnotationInteraction()
+                    if isLandscapeSidebarMode {
+                        let shouldOpen = !isAnnotationsListPresented
+                        withAnimation(.snappy(duration: 0.24)) {
+                            closeAllSidebarPanels()
+                            if shouldOpen && latestOuterWidth < 1240 {
+                                isLeftLibrarySidebarPresented = false
+                            }
+                            isAnnotationsListPresented = shouldOpen
+                        }
+                    } else {
+                        isAnnotationsListPresented = true
+                    }
+                }
+
+                DuoRailDivider(color: theme.inkColor)
+
+                DuoRailButton(
+                    systemName: "textformat.size",
+                    label: "阅读设置",
+                    foreground: theme.inkColor
+                ) {
+                    isSettingsPresented = true
+                }
+            } else {
+                DuoRailButton(
+                    systemName: "highlighter",
+                    label: "PDF 标注与笔记",
+                    foreground: isPDFAnnotationsActive ? theme.accentColor : theme.inkColor,
+                    badgeColor: !pdfBookAnnotations.isEmpty ? theme.accentColor : nil
+                ) {
+                    clearAnnotationInteraction()
+                    if isLandscapeSidebarMode {
+                        let shouldOpen = !isPDFAnnotationsListPresented
+                        withAnimation(.snappy(duration: 0.24)) {
+                            closeAllSidebarPanels()
+                            if shouldOpen && latestOuterWidth < 1240 {
+                                isLeftLibrarySidebarPresented = false
+                            }
+                            isPDFAnnotationsListPresented = shouldOpen
+                        }
+                    } else {
+                        isPDFAnnotationsListPresented = true
+                    }
+                }
+            }
+        }
     }
 
     private var narrowPhoneReaderMoreMenu: some View {
@@ -4151,7 +4608,7 @@ struct ReaderView: View {
         let context = AISelectionQAContext(
             target: .text(range: resolvedRange, existingAnnotationID: existing?.id),
             quote: quote,
-            pageNumber: pager.currentPage + 1,
+            pageNumber: pagination.pageIndex(containingCharacter: resolvedRange.location) + 1,
             surroundingContext: surrounding,
             existingNote: existing?.note
         )
@@ -4435,7 +4892,7 @@ struct ReaderView: View {
 
     @ViewBuilder
     private func bottomBar(metrics: ReaderMetrics) -> some View {
-        let compact = metrics.isCompactHeight
+        let compact = metrics.isSleekChrome
         let isNarrowPhone = metrics.isNarrowPhone
         let barHeight: CGFloat = (compact || isNarrowPhone) ? 46 : 56
         if pager.isReady {
@@ -4491,8 +4948,8 @@ struct ReaderView: View {
                     .accessibilityLabel(pageCountAccessibilityLabel)
                     .popover(isPresented: $isPageJumpPresented, arrowEdge: .bottom) {
                         PageJumpPopoverView(
-                            currentPage: pager.currentPage + 1,
-                            pageCount: max(pager.pageCount, 1),
+                            currentPage: (model.isText ? canonicalPage(forPagerSlot: pager.currentPage) : pager.currentPage) + 1,
+                            pageCount: max(model.isText ? model.pageCount : pager.pageCount, 1),
                             theme: theme,
                             onJump: { oneBasedPage in
                                 jumpToPageNumber(oneBasedPage)
@@ -4504,7 +4961,7 @@ struct ReaderView: View {
                     chromeButton(systemName: "chevron.right", label: "下一页") {
                         stepPage(by: 1)
                     }
-                    .disabled(pager.isLastPage || isTextPaginating)
+                    .disabled((!model.isText && pager.isLastPage) || isTextPaginating)
                     .opacity((pager.isLastPage || isTextPaginating) ? 0.28 : 1)
                     .frame(width: isNarrowPhone ? 38 : 44, height: 44)
                 }
@@ -4603,7 +5060,10 @@ struct ReaderView: View {
 
     private var displayedProgress: Double {
         if model.isText {
-            return min(max(model.progress(forPage: pager.currentPage), 0), 1)
+            let total = max(model.pageCount, 1)
+            let canonical = canonicalPage(forPagerSlot: pager.currentPage)
+            let effectivePage = isDualTextSpreadActive ? min(canonical + 1, total - 1) : canonical
+            return min(max(model.progress(forPage: effectivePage), 0), 1)
         }
         guard pager.pageCount > 1 else { return 1 }
         return min(max(Double(pager.currentPage) / Double(pager.pageCount - 1), 0), 1)
@@ -4614,24 +5074,36 @@ struct ReaderView: View {
             let percent = Int((displayedProgress * 100).rounded())
             return "\(percent)%"
         }
+        if model.isText, isDualTextSpreadActive {
+            let total = max(model.pageCount, 1)
+            let leftOneBased = min(canonicalPage(forPagerSlot: pager.currentPage) + 1, total)
+            let rightOneBased = min(leftOneBased + 1, total)
+            if rightOneBased > leftOneBased {
+                return "\(leftOneBased)–\(rightOneBased) / \(total)"
+            }
+            return "\(leftOneBased) / \(total)"
+        }
         return "\(pager.currentPage + 1) / \(max(pager.pageCount, 1))"
     }
 
     private var canJumpToPage: Bool {
-        pager.isReady && pager.pageCount > 1 && !model.isTextPaginationIncomplete && !isTextPaginating
+        let totalPages = model.isText ? model.pageCount : pager.pageCount
+        return pager.isReady && totalPages > 1 && !model.isTextPaginationIncomplete && !isTextPaginating
     }
 
     private func jumpToPageNumber(_ oneBasedPage: Int) {
         guard canJumpToPage else { return }
-        let clamped = min(max(oneBasedPage, 1), max(pager.pageCount, 1))
+        let totalPages = max(model.isText ? model.pageCount : pager.pageCount, 1)
+        let clamped = min(max(oneBasedPage, 1), totalPages)
         let targetIndex = clamped - 1
-        guard targetIndex != pager.currentPage else { return }
+        let currentCanonical = model.isText ? canonicalPage(forPagerSlot: pager.currentPage) : pager.currentPage
+        guard targetIndex != currentCanonical else { return }
 
         clearAnnotationInteraction()
         jumpHighlightTask?.cancel()
         jumpHighlightAnnotationID = nil
 
-        let previousPage = pager.currentPage
+        let previousPage = currentCanonical
         let previousOffset = model.currentTextOffset
         jumpBackStack.append(
             JumpOrigin(
@@ -4894,9 +5366,11 @@ struct ReaderView: View {
             let percent = Int((displayedProgress * 100).rounded())
             return "已读 \(percent)%，正在计算总页数"
         }
+        let displayPage = (model.isText ? canonicalPage(forPagerSlot: pager.currentPage) : pager.currentPage) + 1
+        let displayTotal = max(model.isText ? model.pageCount : pager.pageCount, 1)
         return canJumpToPage
-            ? L10n.fmt("第 %lld 页，共 %lld 页，点击输入页码跳转", pager.currentPage + 1, pager.pageCount)
-            : "第 \(pager.currentPage + 1) 页，共 \(pager.pageCount) 页"
+            ? L10n.fmt("第 %lld 页，共 %lld 页，点击输入页码跳转", displayPage, displayTotal)
+            : "第 \(displayPage) 页，共 \(displayTotal) 页"
     }
 
     private func chromeButton(
@@ -4923,7 +5397,14 @@ struct ReaderView: View {
                 Text(
                     model.isTextPaginationIncomplete
                         ? "\(Int((displayedProgress * 100).rounded()))%"
-                        : "\(pager.currentPage + 1)"
+                        : (model.isText && isDualTextSpreadActive
+                            ? {
+                                let total = max(model.pageCount, 1)
+                                let left = min(canonicalPage(forPagerSlot: pager.currentPage) + 1, total)
+                                let right = min(left + 1, total)
+                                return right > left ? "\(left)–\(right)" : "\(left)"
+                            }()
+                            : "\(pager.currentPage + 1)")
                 )
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
@@ -5077,32 +5558,92 @@ struct ReaderView: View {
     }
 
     private func configurePagerWithoutAnimation(page: Int) {
+        let resolvedCount = model.isText ? pagerSlotCount(forCanonicalCount: model.pageCount) : model.pageCount
+        let resolvedPage = model.isText ? pagerSlot(forCanonicalPage: page) : page
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             pager.configure(
-                pageCount: model.pageCount,
-                page: page,
+                pageCount: resolvedCount,
+                page: resolvedPage,
                 isReady: model.hasReadableContent
             )
         }
     }
 
-    /// Orientation-invariant full-height portrait canonical page computed from `(shortSide, longSide)`.
-    /// In portrait it fills 100% of the reading area (zero wasted bottom space);
-    /// in landscape the exact same lines are cut in half into left & right columns with automatic
-    /// font-size & line-spacing scaling so every line has identical content and strokes follow the text.
-    private func makeCanonicalLayout(
-        fullViewportSize: CGSize,
-        verticalSafeInset: CGFloat
-    ) -> TextPageLayout {
-        let shortSide = min(fullViewportSize.width, fullViewportSize.height)
-        let longSide = max(fullViewportSize.width, fullViewportSize.height)
-        let safeVertical = max(0, min(verticalSafeInset, 120))
+    private func syncDualSpreadStateIfNeeded(metrics: ReaderMetrics) {
+        let shouldBeDual = model.isText && metrics.isDualFullTextSpread
+        guard shouldBeDual != isDualTextSpreadActive else { return }
+        isDualTextSpreadActive = shouldBeDual
+        clearAnnotationInteraction()
+        if let pagination = model.pagination, pager.isReady {
+            let targetCanonical = pagination.pageIndex(containingCharacter: model.currentTextOffset)
+            configurePagerWithoutAnimation(page: targetCanonical)
+        }
+    }
 
-        let portraitVisibleHeight = max(200, longSide - safeVertical)
-        let portraitCompactHeight = portraitVisibleHeight < 520
-        let portraitContentHeight = max(120, portraitVisibleHeight - (portraitCompactHeight ? 92 : 178))
+    private func refreshCanonicalTextLayout(
+        outerSize: CGSize,
+        safeAreaInsets: EdgeInsets,
+        duo: DuoLayoutContext
+    ) {
+        guard outerSize.width > 2, outerSize.height > 2 else { return }
+        #if os(iOS)
+        // Always derive canonical portrait layout from the physical window bounds (`duo.fullSize`)
+        // rather than orientation-dependent `safeAreaInsets` (which shift between top/bottom in
+        // portrait and leading/trailing in landscape), guaranteeing bit-for-bit identical
+        // `canonicalTextLayout` and exact same total page count across Portrait & Landscape.
+        let physicalSize = (duo.fullSize.width > 2 && duo.fullSize.height > 2)
+            ? duo.fullSize
+            : CGSize(
+                width: outerSize.width + safeAreaInsets.leading + safeAreaInsets.trailing,
+                height: outerSize.height + safeAreaInsets.top + safeAreaInsets.bottom
+            )
+        #else
+        let physicalSize = CGSize(
+            width: outerSize.width + safeAreaInsets.leading + safeAreaInsets.trailing,
+            height: outerSize.height + safeAreaInsets.top + safeAreaInsets.bottom
+        )
+        #endif
+
+        let desiredLayout = makeCanonicalLayout(
+            physicalSize: physicalSize,
+            isDuoDevice: duo.isDuoDevice
+        )
+        if let existing = canonicalTextLayout {
+            if abs(existing.size.width - desiredLayout.size.width) > 4 ||
+                abs(existing.size.height - desiredLayout.size.height) > 4 {
+                canonicalTextLayout = desiredLayout
+            }
+        } else {
+            canonicalTextLayout = desiredLayout
+        }
+    }
+
+    /// Strictly orientation-invariant canonical portrait page computed solely from `(shortSide, longSide)`.
+    /// Guarantees the exact same total page count and identical line breaks across portrait,
+    /// landscape split-single-page, and landscape dual-full-pages modes with zero repagination on rotation.
+    private func makeCanonicalLayout(physicalSize: CGSize, isDuoDevice: Bool = false) -> TextPageLayout {
+        let shortSide = min(physicalSize.width, physicalSize.height)
+        let longSide = max(physicalSize.width, physicalSize.height)
+
+        #if os(iOS)
+        // Orientation-invariant vertical chrome budget (never depends on live rotation insets).
+        let verticalBudget: CGFloat = {
+            if isDuoDevice {
+                return longSide < 720 ? 96 : 100
+            }
+            if shortSide >= 680 {
+                // iPad: safeTop(24) + safeBottom(20) + topBar(82) + bottomBar(76)
+                return 202
+            }
+            // Regular iPhone: safeTop + safeBottom + topBar + bottomBar above page-number pill
+            return longSide < 720 ? 186 : 224
+        }()
+        #else
+        let verticalBudget: CGFloat = longSide < 520 ? 92 : 178
+        #endif
+        let portraitContentHeight = max(120, longSide - verticalBudget)
         let portraitInset = min(max(shortSide * 0.065, 24), 76)
         let portraitWidth = min(max(1, shortSide - portraitInset * 2), 680)
 
@@ -5115,10 +5656,10 @@ struct ReaderView: View {
         )
     }
 
-    private func handlePageCommitted(_ page: Int) {
+    private func handlePageCommitted(_ slot: Int) {
         guard pager.isReady else { return }
         if model.isText {
-            model.updateTextOffset(forPage: page)
+            model.updateTextOffset(forPage: canonicalPage(forPagerSlot: slot))
         }
         scheduleProgressSave()
     }
@@ -5146,16 +5687,23 @@ struct ReaderView: View {
                 panY = norm.y
             }
         }
+        let savedPageIndex = model.isText ? canonicalPage(forPagerSlot: pager.currentPage) : pager.currentPage
         library.updateProgress(
             bookID: book.id,
-            pageIndex: pager.currentPage,
+            pageIndex: savedPageIndex,
             characterOffset: model.isText ? model.currentTextOffset : 0,
-            fraction: model.progress(forPage: pager.currentPage),
+            fraction: displayedProgress,
             pdfZoomScale: zoom,
             pdfPanX: panX,
             pdfPanY: panY
         )
     }
+}
+
+private struct TextPageHitTarget {
+    let pageIndex: Int
+    let renderLayout: TextPageLayout
+    let canvasOrigin: CGPoint
 }
 
 private struct JumpOrigin: Equatable {
@@ -5195,14 +5743,49 @@ private struct PDFPagePlacement {
 private struct ReaderMetrics {
     let size: CGSize
     let fullWindowSize: CGSize
+    let isDuoRailActive: Bool
+    let isTopBarBesideStatus: Bool
+    let hasDockedSidePanel: Bool
+    let textLandscapeLayout: TextLandscapeLayoutMode
 
-    init(size: CGSize, fullWindowSize: CGSize? = nil) {
+    init(
+        size: CGSize,
+        fullWindowSize: CGSize? = nil,
+        isDuoRailActive: Bool = false,
+        isTopBarBesideStatus: Bool = false,
+        hasDockedSidePanel: Bool = false,
+        textLandscapeLayout: TextLandscapeLayoutMode = .splitSinglePage
+    ) {
         self.size = size
         self.fullWindowSize = fullWindowSize ?? size
+        self.isDuoRailActive = isDuoRailActive
+        self.isTopBarBesideStatus = isTopBarBesideStatus
+        self.hasDockedSidePanel = hasDockedSidePanel
+        self.textLandscapeLayout = textLandscapeLayout
+    }
+
+    var isDuoDevice: Bool {
+        isDuoRailActive || isTopBarBesideStatus
+    }
+
+    var isDualFullTextSpread: Bool {
+        usesTwoColumns && textLandscapeLayout == .dualFullPages
+    }
+
+    var isLandscape: Bool {
+        fullWindowSize.width > fullWindowSize.height
     }
 
     var isCompactHeight: Bool {
         size.height < 520
+    }
+
+    var isShortPortrait: Bool {
+        size.height < 720 && size.height >= size.width
+    }
+
+    var isSleekChrome: Bool {
+        isCompactHeight || isDuoRailActive || isShortPortrait
     }
 
     var isNarrowPhone: Bool {
@@ -5214,13 +5797,23 @@ private struct ReaderMetrics {
         return isCompactHeight ? 12 : 16
         #else
         if isCompactHeight { return 46 }
+        if isTopBarBesideStatus { return 78 }
+        if isShortPortrait { return 58 }
+        if isDuoRailActive { return 60 }
         return isNarrowPhone ? 68 : 82
         #endif
     }
 
     var contentBottom: CGFloat {
-        if isCompactHeight { return 46 }
-        return isNarrowPhone ? 74 : 96
+        if isDuoDevice {
+            return 12
+        }
+        #if os(macOS)
+        return isCompactHeight ? 58 : 74
+        #else
+        if isCompactHeight { return 56 }
+        return isNarrowPhone ? 64 : 76
+        #endif
     }
 
     var contentHeight: CGFloat {
@@ -5239,19 +5832,24 @@ private struct ReaderMetrics {
     }
 
     var usesTwoColumns: Bool {
-        fullWindowSize.width > fullWindowSize.height && fullWindowSize.width >= 600
+        !hasDockedSidePanel
+            && fullWindowSize.width > fullWindowSize.height
+            && fullWindowSize.width >= 600
+            && size.width >= 540
     }
 
     var txtContentTop: CGFloat {
         if usesTwoColumns {
-            return isCompactHeight ? 52 : 70
+            if isCompactHeight { return 52 }
+            if isDuoRailActive { return 58 }
+            return 70
         }
         return contentTop
     }
 
     var txtContentBottom: CGFloat {
-        if usesTwoColumns {
-            return isCompactHeight ? 24 : 30
+        if isDuoDevice {
+            return 10
         }
         return contentBottom
     }
@@ -5272,9 +5870,11 @@ private struct ReaderMetrics {
 
     func renderTextLayout(canonical: TextPageLayout) -> TextPageLayout {
         let availableWidth = max(1, size.width - txtHorizontalInset * 2)
-        if usesTwoColumns {
+        if usesTwoColumns && textLandscapeLayout == .splitSinglePage {
             let pageWidth = min(availableWidth, 1360)
-            let gutter = min(30, max(16, availableWidth * 0.03))
+            let gutter: CGFloat = (isDuoRailActive && !isCompactHeight)
+                ? max(36, min(44, availableWidth * 0.05))
+                : (isCompactHeight ? min(24, max(16, availableWidth * 0.03)) : min(30, max(16, availableWidth * 0.03)))
             return TextPageLayout(
                 size: CGSize(width: pageWidth, height: txtContentHeight),
                 columnCount: 2,
@@ -5289,6 +5889,46 @@ private struct ReaderMetrics {
                 columnCount: 1
             )
         }
+    }
+
+    var dualFullPageGutter: CGFloat {
+        if isDuoRailActive && !isCompactHeight {
+            return max(36, min(44, size.width * 0.05))
+        }
+        if isCompactHeight {
+            return min(24, max(16, size.width * 0.03))
+        }
+        return min(34, max(20, size.width * 0.032))
+    }
+
+    func dualFullPortraitPageSize() -> CGSize {
+        let availableWidth = max(1, size.width - txtHorizontalInset * 2)
+        let spreadWidth = min(availableWidth, 1360)
+        let slotW = max(1, (spreadWidth - dualFullPageGutter) * 0.5)
+        return CGSize(
+            width: slotW.rounded(.down),
+            height: txtContentHeight.rounded(.down)
+        )
+    }
+
+    func dualFullPortraitPlacement(canonical: TextPageLayout) -> (pageLayout: TextPageLayout, leftOrigin: CGPoint, rightOrigin: CGPoint) {
+        let availableWidth = max(1, size.width - txtHorizontalInset * 2)
+        let spreadWidth = min(availableWidth, 1360)
+        let gutter = dualFullPageGutter
+        let slotW = max(1, (spreadWidth - gutter) * 0.5)
+        let pageLayout = TextPageLayout(
+            size: CGSize(width: slotW, height: txtContentHeight),
+            columnCount: 1,
+            fillsVerticalHeight: true
+        )
+        let spreadLeft = (size.width - spreadWidth) * 0.5
+        let leftX = spreadLeft
+        let rightX = spreadLeft + slotW + gutter
+        return (
+            pageLayout: pageLayout,
+            leftOrigin: CGPoint(x: leftX, y: txtContentTop),
+            rightOrigin: CGPoint(x: rightX, y: txtContentTop)
+        )
     }
 
     var pdfHorizontalInset: CGFloat {

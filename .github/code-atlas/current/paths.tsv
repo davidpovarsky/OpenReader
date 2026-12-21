@@ -1,0 +1,97 @@
+path	size	category
+.github/workflows/evidence-hygiene-guard.yml	3799	בנייה וכלים
+.gitignore	575	משאבים ונכסים
+AGENTS.md	2939	תיעוד
+CLAUDE.md	2939	תיעוד
+EVIDENCE_ARCHIVE.md	1262	תיעוד
+LICENSE	1080	משאבים ונכסים
+OpenReader.xcodeproj/project.xcproj	6390	משאבים ונכסים
+OpenReader.xcodeproj/project.xcworkspace/contents.xcworkspacedata	135	משאבים ונכסים
+OpenReader.xcodeproj/xcuserdata/alfie.xcuserdatad/xcschemes/xcschememanagement.plist	345	בנייה וכלים
+OpenReader/Assets.xcassets/AccentColor.colorset/Contents.json	672	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png	785844	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png	795014	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-1024.png	644020	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-128.png	13705	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-16.png	1229	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-256.png	38695	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-32.png	2177	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-512.png	147928	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-64.png	5190	משאבים ונכסים
+OpenReader/Assets.xcassets/AppIcon.appiconset/Contents.json	1868	משאבים ונכסים
+OpenReader/Assets.xcassets/Contents.json	63	משאבים ונכסים
+OpenReader/ContentView.swift	828	מסכים וממשק
+OpenReader/Info.plist	1164	בנייה וכלים
+OpenReader/Localizable.xcstrings	297405	משאבים ונכסים
+OpenReader/Models/AIModels.swift	13342	מודלים וחוזים
+OpenReader/Models/BibEntry.swift	15832	מודלים וחוזים
+OpenReader/Models/NotebookModels.swift	6536	מודלים וחוזים
+OpenReader/Models/PDFAnnotationItem.swift	2388	מודלים וחוזים
+OpenReader/Models/RSSModels.swift	9826	מודלים וחוזים
+OpenReader/Models/ReaderBook.swift	4629	מודלים וחוזים
+OpenReader/Models/ReaderModel.swift	12727	מודלים וחוזים
+OpenReader/Models/ReaderTheme.swift	4469	מודלים וחוזים
+OpenReader/Models/TextAnnotation.swift	4263	מודלים וחוזים
+OpenReader/OpenReaderApp.swift	518	מימוש
+OpenReader/Services/AIStore.swift	17664	שירותים וליבה
+OpenReader/Services/AnnotationStore.swift	8497	שירותים וליבה
+OpenReader/Services/BibTeXLookupService.swift	31257	שירותים וליבה
+OpenReader/Services/BibTeXStore.swift	3845	שירותים וליבה
+OpenReader/Services/FreeTranslationService.swift	12409	שירותים וליבה
+OpenReader/Services/ICloudGitSyncEngine.swift	64339	שירותים וליבה
+OpenReader/Services/LLMClient.swift	51342	שירותים וליבה
+OpenReader/Services/LibraryStore.swift	19058	שירותים וליבה
+OpenReader/Services/NotebookStore.swift	28551	שירותים וליבה
+OpenReader/Services/PDFAnnotationStore.swift	6813	שירותים וליבה
+OpenReader/Services/PDFDocumentRenderer.swift	8590	שירותים וליבה
+OpenReader/Services/PDFDrawingStore.swift	7306	שירותים וליבה
+OpenReader/Services/PDFTextLocator.swift	12978	שירותים וליבה
+OpenReader/Services/RSSFeedService.swift	29811	שירותים וליבה
+OpenReader/Services/RSSStore.swift	15576	שירותים וליבה
+OpenReader/Services/TextBookCache.swift	17272	שירותים וליבה
+OpenReader/Services/TextChapterParser.swift	12256	שירותים וליבה
+OpenReader/Services/TextFileLoader.swift	17717	שירותים וליבה
+OpenReader/Services/TextPaginator.swift	24059	שירותים וליבה
+OpenReader/Support/AppLanguage.swift	2256	מימוש
+OpenReader/Support/Platform.swift	1286	מימוש
+OpenReader/Support/ViewModifiers.swift	12397	מסכים וממשק
+OpenReader/Views/AIAttachmentPickers.swift	30713	מסכים וממשק
+OpenReader/Views/AIQAViews.swift	80415	מסכים וממשק
+OpenReader/Views/AboutOpenReaderSheetView.swift	16216	מסכים וממשק
+OpenReader/Views/AnnotationOverlays.swift	24364	מסכים וממשק
+OpenReader/Views/AnnotationsSheetView.swift	10723	מסכים וממשק
+OpenReader/Views/BibTeXSheetView.swift	20797	מסכים וממשק
+OpenReader/Views/BookCoverView.swift	7139	מסכים וממשק
+OpenReader/Views/CategorySheetView.swift	22102	מסכים וממשק
+OpenReader/Views/ChaptersSheetView.swift	9146	מסכים וממשק
+OpenReader/Views/DuoLayoutSupport.swift	18669	מסכים וממשק
+OpenReader/Views/FloatingNotebookOverlay.swift	65751	מסכים וממשק
+OpenReader/Views/ICloudSyncSheetView.swift	21492	מסכים וממשק
+OpenReader/Views/InteractivePager.swift	76882	מסכים וממשק
+OpenReader/Views/LLMSettingsView.swift	32467	מסכים וממשק
+OpenReader/Views/LaTeXMathRenderer.swift	29122	מסכים וממשק
+OpenReader/Views/LibraryView.swift	138174	מסכים וממשק
+OpenReader/Views/MacReaderInputOverlay.swift	7579	מסכים וממשק
+OpenReader/Views/MarkdownContentView.swift	61332	מסכים וממשק
+OpenReader/Views/NotebookCanvasView.swift	111752	מסכים וממשק
+OpenReader/Views/NotebookEditorView.swift	41028	מסכים וממשק
+OpenReader/Views/NotebookMarkdownEditorView.swift	17646	מסכים וממשק
+OpenReader/Views/PDFAnnotationsSheetView.swift	10305	מסכים וממשק
+OpenReader/Views/PDFHandwritingViews.swift	30999	מסכים וממשק
+OpenReader/Views/PDFPageView.swift	8760	מסכים וממשק
+OpenReader/Views/PDFSlidePager.swift	58836	מסכים וממשק
+OpenReader/Views/RSSReaderView.swift	99163	מסכים וממשק
+OpenReader/Views/RSSWebView.swift	51123	מסכים וממשק
+OpenReader/Views/ReaderLibrarySidebarView.swift	23710	מסכים וממשק
+OpenReader/Views/ReaderSettingsView.swift	24900	מסכים וממשק
+OpenReader/Views/ReaderView.swift	248842	מסכים וממשק
+OpenReader/Views/TextPageCanvas.swift	44651	מסכים וממשק
+OpenReader/Views/ZoteroLibraryView.swift	62522	מסכים וממשק
+README.md	18060	תיעוד
+README_CN.md	18066	תיעוד
+UPSTREAM_FORK.md	1555	תיעוד
+docs/.nojekyll	0	משאבים ונכסים
+docs/app.js	27310	מימוש
+docs/assets/app-icon.png	147928	משאבים ונכסים
+docs/index.html	34141	משאבים ונכסים
+docs/styles.css	37803	משאבים ונכסים

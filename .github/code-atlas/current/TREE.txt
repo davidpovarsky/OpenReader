@@ -1,0 +1,26 @@
+# OpenReader · upstream-sync/OpenReader-20261222 · fe9f2733c7 · 96 tracked paths (synced 2026-12-21)
+
+.github/  (1)
+  .github/workflows/  (1)
+.gitignore
+AGENTS.md
+CLAUDE.md
+EVIDENCE_ARCHIVE.md
+LICENSE
+OpenReader.xcodeproj/  (3)
+  OpenReader.xcodeproj/project.xcworkspace/  (1)
+  OpenReader.xcodeproj/xcuserdata/  (1)
+    OpenReader.xcodeproj/xcuserdata/alfie.xcuserdatad/  (1)
+OpenReader/  (79)
+  OpenReader/Assets.xcassets/  (12)
+    OpenReader/Assets.xcassets/AccentColor.colorset/  (1)
+    OpenReader/Assets.xcassets/AppIcon.appiconset/  (10)
+  OpenReader/Models/  (9)
+  OpenReader/Services/  (19)
+  OpenReader/Support/  (3)
+  OpenReader/Views/  (32)
+README.md
+README_CN.md
+UPSTREAM_FORK.md
+docs/  (5)
+  docs/assets/  (1)
